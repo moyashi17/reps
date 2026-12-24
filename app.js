@@ -29,7 +29,7 @@ const DEFAULT_TEMPLATES = {
   B: {
     label: "Bメニュー",
     exercises: [
-      { name: "レッグプレス", weight: 114.5, reps: 10, sets: 3, kind: "main", note: "" },
+      { name: "レッグプレス", weight: 111.5, reps: 10, sets: 3, kind: "main", note: "" },
       { name: "ダンベルベンチプレス", weight: 15, reps: 10, sets: 3, kind: "main", note: "片手" },
       { name: "シーテッドロー", weight: 46, reps: 12, sets: 3, kind: "main", note: "" },
       { name: "レッグカール", weight: 36, reps: 12, sets: 2, kind: "acc", note: "" },
@@ -263,9 +263,81 @@ async function exportData() {
   await putSetting("lastBackup", todayStr());
   renderStorageInfo();
 }
+function parseSpec(spec) {
+  const mMin = /^(\d+)分$/.exec((spec || "").trim());
+  if (mMin) return { minutes: parseInt(mMin[1], 10) };
+  const w = /([\d.]+)\s*kg/.exec(spec || "");
+  const r = /(\d+)\s*回/.exec(spec || "");
+  const s = /(\d+)\s*セット/.exec(spec || "");
+  return { weight: w ? parseFloat(w[1]) : 0, reps: r ? parseInt(r[1], 10) : 0, sets: s ? parseInt(s[1], 10) : 1 };
+}
+const CARDIO_NAMES = ["有酸素", "有酸素（前）", "有酸素（後）"];
+/* REPSスペースの状態JSON（plans/logs/sessionPlans形式）をPWA形式へ変換する。
+   テンプレは変換しない（スペースの予定表は種目の取り違えを含む日があるため、PWA側の現行テンプレを維持）。 */
+function convertSpaceState(state) {
+  const logs = state.logs || {};
+  const sPlans = state.sessionPlans || {};
+  const sessions = [];
+  Object.keys(logs).sort().forEach((date) => {
+    const log = logs[date];
+    const planRows = sPlans[date] || [];
+    const planNames = planRows.map((r) => r[0]);
+    const isShort = planRows.some((r) => String(r[2] || "").includes("平日短縮版"));
+    const entries = [];
+    let warmup = 15, mainMin = 30;
+    const exercises = log.exercises || null;
+    const setsData = log.setsData || {};
+    if (exercises) {
+      exercises.forEach((row, i) => {
+        if (!row) return;
+        // 初期の記録は [種目名, 重量, 回数, セット数] 形式
+        if (row[0] && row[0] !== "1" && isNaN(parseFloat(row[0]))) {
+          const nm = row[0];
+          const wm = /[\d.]+/.exec(row[1] || "");
+          const w = wm ? parseFloat(wm[0]) : 0;
+          const reps = parseInt(row[2], 10) || 0;
+          const count = parseInt(row[3], 10) || 1;
+          if (CARDIO_NAMES.includes(nm)) { if (reps) mainMin = reps; return; }
+          if (!w && !reps) return;
+          const sets = [];
+          for (let k = 0; k < count; k++) sets.push({ weight: w, reps: reps, done: true });
+          entries.push({ name: nm, note: "", kind: "main", sets: sets });
+          return;
+        }
+        const name = i < planNames.length ? planNames[i] : "種目" + (i + 1);
+        if (CARDIO_NAMES.includes(name)) {
+          const spec = planRows[i] ? parseSpec(planRows[i][1]) : {};
+          if (spec.minutes) { if (name === "有酸素（前）") warmup = spec.minutes; else mainMin = spec.minutes; }
+          return;
+        }
+        const doneFlag = row[0] === "1";
+        let sets = [];
+        if (setsData[String(i)]) {
+          sets = setsData[String(i)].map((s) => ({ weight: parseFloat(s.w) || 0, reps: parseInt(s.r, 10) || 0, done: doneFlag }));
+        } else {
+          const w = parseFloat(row[1]) || 0;
+          const reps = parseInt(row[2], 10) || 0;
+          const count = parseInt(row[3], 10) || 1;
+          if (!w && !reps) return;
+          for (let k = 0; k < count; k++) sets.push({ weight: w, reps: reps, done: doneFlag });
+        }
+        if (sets.length) entries.push({ name: name, note: "", kind: "main", sets: sets });
+      });
+    }
+    sessions.push({
+      date: date, type: log.type || "", variant: isShort ? "short" : "full",
+      entries: entries, cardio: { warmupMin: warmup, mainMin: mainMin, done: !!log.done },
+      note: log.note || "", savedAt: date + "T00:00:00.000Z"
+    });
+  });
+  let lastType = null;
+  Object.keys(logs).sort().forEach((d) => { if (logs[d].type === "A" || logs[d].type === "B") lastType = logs[d].type; });
+  return { app: "reps-pwa", version: 1, convertedFrom: "reps-space-state", lastType: lastType, sessions: sessions };
+}
 async function importData(file) {
   const text = await file.text();
-  const data = JSON.parse(text);
+  let data = JSON.parse(text);
+  if (data && data.logs && data.plans) data = convertSpaceState(data); // スペース形式なら変換して取り込む
   if (data.app !== "reps-pwa" || !data.sessions) throw new Error("REPSのバックアップではありません");
   // 既存データは消さず、日付+種別が同じものは重複として避けて追加する
   const existing = await allSessions();
@@ -278,7 +350,7 @@ async function importData(file) {
       await addSession(copy); added++;
     }
   }
-  if (data.templates) { templates = data.templates; await putSetting("templates", templates); }
+  if (data.templates && Object.keys(data.templates).length) { templates = data.templates; await putSetting("templates", templates); }
   if (data.lastType) { lastType = data.lastType; await putSetting("lastType", lastType); }
   return added;
 }
