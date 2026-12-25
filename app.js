@@ -124,15 +124,79 @@ function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+/* ---------- 次回の提案 ----------
+   前回セッションの実績から、次回の重量・回数を提案する。
+   - 全セットを目標回数まで達成 → 増量（ダンベル片手 +1kg / それ以外は 20kg未満 +1kg、20kg以上 +2.5kg）
+   - 全セット実施したが回数が目標未達 → 同じ重量で全セット目標回数を狙う
+   - セット自体が未完 → 同じ条件で完遂を狙う
+   判定にはセッション保存時に記録した target（その日の目標）を使う。
+   target の無い古い記録は先頭セットの値を目標とみなす。 */
+function weightStep(weight, name, note) {
+  if ((note && note.indexOf("片手") >= 0) || (name && name.indexOf("ダンベル") === 0)) return 1;
+  return weight < 20 ? 1 : 2.5;
+}
+function computeSuggestion(lastEntry) {
+  if (!lastEntry || !lastEntry.sets || !lastEntry.sets.length) return null;
+  const sets = lastEntry.sets;
+  const first = sets[0];
+  const baseWeight = first.weight || 0;
+  if (!baseWeight) return null;
+  const target = lastEntry.target || null;
+  const targetReps = target ? target.reps : (first.reps || 0);
+  const plannedSets = target ? target.sets : sets.length;
+  if (!targetReps || !plannedSets) return null;
+  const doneSets = sets.filter((s) => s.done);
+  const allDone = doneSets.length >= plannedSets;
+  const allReps = allDone && doneSets.slice(0, plannedSets).every((s) => (s.reps || 0) >= targetReps);
+  if (allReps) {
+    const next = Math.round((baseWeight + weightStep(baseWeight, lastEntry.name, lastEntry.note)) * 2) / 2;
+    return { kind: "up", weight: next, reps: targetReps, prevWeight: baseWeight, prevReps: targetReps, doneCount: doneSets.length, plannedSets: plannedSets };
+  }
+  if (allDone) {
+    return { kind: "reps", weight: baseWeight, reps: targetReps, prevWeight: baseWeight, prevReps: targetReps, doneCount: doneSets.length, plannedSets: plannedSets };
+  }
+  return { kind: "complete", weight: baseWeight, reps: targetReps, prevWeight: baseWeight, prevReps: targetReps, doneCount: doneSets.length, plannedSets: plannedSets };
+}
+async function suggestionsFor(type) {
+  const sessions = (await allSessions())
+    .filter((s) => s.type === type)
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+  const latest = {};
+  sessions.forEach((s) => (s.entries || []).forEach((e) => { latest[e.name] = e; }));
+  const out = {};
+  Object.keys(latest).forEach((name) => {
+    const sug = computeSuggestion(latest[name]);
+    if (sug) out[name] = sug;
+  });
+  return out;
+}
+function suggestionShort(sug) {
+  if (sug.kind === "up") return sug.weight + "kg に増量（前回 " + sug.prevWeight + "kg 全セット達成）";
+  if (sug.kind === "reps") return "同じ " + sug.weight + "kg で全セット " + sug.reps + "回（前回は回数未達あり）";
+  return "同じ " + sug.weight + "kg × " + sug.reps + "回を完遂目標（前回 " + sug.doneCount + "/" + sug.plannedSets + " セット）";
+}
+function suggestionLine(sug) {
+  if (sug.kind === "up") return "提案: 前回 " + sug.prevWeight + "kg × " + sug.prevReps + "回を全セット達成 → 今回は " + sug.weight + "kg に増量";
+  if (sug.kind === "reps") return "提案: 前回は回数が目標未達 → 今回は同じ " + sug.weight + "kg で全セット " + sug.reps + "回を目標";
+  return "提案: 前回 " + sug.doneCount + "/" + sug.plannedSets + " セット → 今回は同じ " + sug.weight + "kg × " + sug.reps + "回で完遂を目標";
+}
+
 /* ---------- ワークアウト ---------- */
-function buildWorkout(type, variant) {
+function buildWorkout(type, variant, sugs) {
   const tpl = templates[type];
   const entries = tpl.exercises.map((ex) => {
+    const sug = sugs ? sugs[ex.name] : null;
+    const baseWeight = sug ? sug.weight : ex.weight;
+    const baseReps = sug ? sug.reps : ex.reps;
     let sets = ex.sets;
     if (variant === "short") sets = ex.kind === "main" ? Math.min(2, sets) : 1;
     const arr = [];
-    for (let i = 0; i < sets; i++) arr.push({ weight: ex.weight, reps: ex.reps, done: false });
-    return { name: ex.name, note: ex.note, kind: ex.kind, sets: arr };
+    for (let i = 0; i < sets; i++) arr.push({ weight: baseWeight, reps: baseReps, done: false });
+    return {
+      name: ex.name, note: ex.note, kind: ex.kind, sets: arr,
+      target: { weight: baseWeight, reps: baseReps, sets: arr.length },
+      suggestion: sug || null
+    };
   });
   return {
     type, variant, date: todayStr(), entries,
@@ -147,6 +211,21 @@ function renderHome() {
   $("#home-note").textContent = lastType
     ? "前回は " + lastType + "メニューでした"
     : "まだ記録がありません。Aメニューから始めましょう";
+  refreshSuggestions();
+}
+async function refreshSuggestions() {
+  const card = $("#suggest-card");
+  const box = $("#suggest-list");
+  if (!card || !box) return;
+  const sel = $("#type-select");
+  const type = sel ? sel.value : (lastType === "A" ? "B" : "A");
+  const sugs = await suggestionsFor(type);
+  const names = Object.keys(sugs);
+  if (!names.length) { card.hidden = true; box.innerHTML = ""; return; }
+  box.innerHTML = names.map((name) =>
+    "<div class='hist-line'>" + esc(name) + "：" + esc(suggestionShort(sugs[name])) + "</div>"
+  ).join("");
+  card.hidden = false;
 }
 function renderWorkout() {
   const w = currentWorkout;
@@ -160,6 +239,12 @@ function renderWorkout() {
     head.className = "ex-head";
     head.innerHTML = "<span class='ex-name'>" + esc(entry.name) + (entry.note ? " <small>" + esc(entry.note) + "</small>" : "") + "</span>";
     card.appendChild(head);
+    if (entry.suggestion) {
+      const sug = document.createElement("div");
+      sug.className = "sug-line";
+      sug.textContent = suggestionLine(entry.suggestion);
+      card.appendChild(sug);
+    }
     entry.sets.forEach((set, si) => {
       const row = document.createElement("div");
       row.className = "set-row" + (set.done ? " done" : "");
@@ -397,14 +482,17 @@ async function init() {
       if (b.dataset.target === "screen-settings") renderStorageInfo();
     });
   });
-  $("#start-full").addEventListener("click", () => {
-    currentWorkout = buildWorkout($("#type-select").value, "full");
+  $("#start-full").addEventListener("click", async () => {
+    const type = $("#type-select").value;
+    currentWorkout = buildWorkout(type, "full", await suggestionsFor(type));
     renderWorkout(); showScreen("screen-workout");
   });
-  $("#start-short").addEventListener("click", () => {
-    currentWorkout = buildWorkout($("#type-select").value, "short");
+  $("#start-short").addEventListener("click", async () => {
+    const type = $("#type-select").value;
+    currentWorkout = buildWorkout(type, "short", await suggestionsFor(type));
     renderWorkout(); showScreen("screen-workout");
   });
+  $("#type-select").addEventListener("change", refreshSuggestions);
   $("#cardio-check").addEventListener("change", (e) => { if (currentWorkout) currentWorkout.cardio.done = e.target.checked; });
   $("#timer-stop").addEventListener("click", () => { stopTimer(); $("#timer-box").hidden = true; });
   $("#finish-btn").addEventListener("click", async () => {

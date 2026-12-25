@@ -46,6 +46,7 @@
     background:var(--surface); color:var(--text); margin:8px 0;}
   .muted{color:var(--muted); font-size:13px;}
   .hist-line{font-size:14px; padding:3px 0; color:var(--text);}
+  .sug-line{font-size:13px; color:var(--accent); padding:0 0 6px; line-height:1.5;}
   #timer-box{position:sticky; top:8px; z-index:5; background:var(--surface2); border:1px solid var(--accent);
     border-radius:14px; padding:10px 14px; display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;}
   #timer-label{font-size:20px; font-weight:800; font-variant-numeric:tabular-nums;}
@@ -77,6 +78,11 @@
       </select>
       <button class="big-btn" id="start-full" type="button">通常版ではじめる</button>
       <button class="sub-btn" id="start-short" type="button">平日短縮版ではじめる</button>
+    </div>
+    <div class="card" id="suggest-card" hidden>
+      <div class="ex-head"><span class="ex-name">次回の提案</span></div>
+      <div id="suggest-list"></div>
+      <p class="muted">前回の実績からの提案です。開始すると提案の重量・回数がセットされます（その場で直せます）。</p>
     </div>
   </section>
 

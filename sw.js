@@ -1,7 +1,7 @@
 // REPS PWA service worker
 // 役割は「コード（アプリの殻）」のキャッシュだけ。記録データは IndexedDB にあり、
 // このファイルはデータには一切触らない。更新時はキャッシュ名の版を上げて差し替える。
-const CACHE_NAME = "reps-pwa-v2";
+const CACHE_NAME = "reps-pwa-v3";
 const APP_SHELL = [
   "./",
   "./index.html",
