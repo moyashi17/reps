@@ -47,6 +47,12 @@
   .muted{color:var(--muted); font-size:13px;}
   .hist-line{font-size:14px; padding:3px 0; color:var(--text);}
   .sug-line{font-size:13px; color:var(--accent); padding:0 0 6px; line-height:1.5;}
+  .prev-line{font-size:13px; color:var(--muted); padding:0 0 6px; line-height:1.5;}
+  .weight-row{display:flex; align-items:center; gap:10px;}
+  .weight-row label{font-size:13px; color:var(--muted); display:flex; align-items:center; gap:4px;}
+  .weight-row input{width:90px; font-size:17px; padding:8px 6px; border-radius:10px; border:1px solid var(--border);
+    background:var(--surface2); color:var(--text); text-align:right;}
+  .weight-row .done-btn{margin-left:auto;}
   #timer-box{position:sticky; top:8px; z-index:5; background:var(--surface2); border:1px solid var(--accent);
     border-radius:14px; padding:10px 14px; display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;}
   #timer-label{font-size:20px; font-weight:800; font-variant-numeric:tabular-nums;}
@@ -84,6 +90,17 @@
       <div id="suggest-list"></div>
       <p class="muted">前回の実績からの提案です。開始すると提案の重量・回数がセットされます（その場で直せます）。</p>
     </div>
+    <div class="card" id="weight-card">
+      <div class="ex-head"><span class="ex-name">体重</span><small id="weight-latest" class="muted"></small></div>
+      <div class="weight-row">
+        <label><input type="number" step="0.1" min="0" id="weight-input" placeholder="87.0"> kg</label>
+        <button type="button" class="done-btn" id="weight-save">記録する</button>
+      </div>
+      <p class="muted" id="weight-note"></p>
+    </div>
+    <div class="card" id="backup-nudge" hidden>
+      <p class="muted" id="backup-nudge-text" style="margin:0"></p>
+    </div>
   </section>
 
   <!-- ワークアウト -->
@@ -110,6 +127,11 @@
   <!-- 履歴 -->
   <section id="screen-history" class="screen" hidden>
     <h2>履歴</h2>
+    <div class="card">
+      <div class="ex-head"><span class="ex-name">重量の推移</span></div>
+      <select id="graph-select"></select>
+      <div id="graph-box"></div>
+    </div>
     <div id="history-list"></div>
   </section>
 
