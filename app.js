@@ -143,12 +143,15 @@ function esc(s) {
 }
 
 /* ---------- 次回の提案 ----------
-   前回の実績から、次回の重量・回数を提案する。判定は通常版（フル）の記録だけで行い、
+   前回の実績から、次回の重量・回数を提案する。増量の判定は通常版（フル）の記録だけで行い、
    平日短縮版はセット数が違うため数えない（進めも戻しもしない）。
-   - フル版で2回連続、全セットを目標回数まで達成 → 増量（ダンベル片手 +1kg / それ以外は 20kg未満 +1kg、20kg以上 +2.5kg）
+   - フル版で「同じ重量」を2回連続、全セット目標回数まで達成 → 増量（ダンベル片手 +1kg / それ以外は 20kg未満 +1kg、20kg以上 +2.5kg）
    - フル版で1回だけ達成 → 同じ重量でもう1回（あと1回で増量）
-   - 全セット実施したが回数が目標未達 → 同じ重量で全セット目標回数を狙う
+   - 全セット実施したが回数が目標未達 → 達成した重量で全セット目標回数を狙う
    - セット自体が未完 → 同じ条件で完遂を狙う
+   達成した重量は「完了したセットの中で一番軽い重量」で見る。途中で軽くした場合は
+   その軽い重量での達成として扱い、重さの違うクリアは連続クリアに数えない。
+   また、直近の実施（短縮版含む）で本人が重量を変えていたら、その変えた重量を次回の開始重量にする。
    判定にはセッション保存時に記録した target（その日の目標）を使う。
    target の無い古い記録は先頭セットの値を目標とみなす。 */
 function weightStep(weight, name, note) {
@@ -162,12 +165,20 @@ function entrySummary(entry) {
   const targetReps = target ? target.reps : (first.reps || 0);
   const plannedSets = target ? target.sets : sets.length;
   const doneSets = sets.filter((s) => s.done);
+  const counted = doneSets.slice(0, plannedSets);
+  // 達成した重量は「完了したセットの中で一番軽い重量」。途中で軽くしたら、その重量で達成したことにする
+  // （先頭セットの重量だけで判定すると、2セット目以降を軽くしても元の重量で達成扱いになってしまう）
+  const effWeight = counted.length
+    ? Math.min.apply(null, counted.map((s) => s.weight || 0))
+    : (first.weight || 0);
+  // 最後に実際に終えたセットの重量。本人がその場で変えた重さはここに出る
+  const lastWeight = counted.length ? (counted[counted.length - 1].weight || 0) : (first.weight || 0);
   return {
-    weight: first.weight || 0, targetReps: targetReps, plannedSets: plannedSets,
+    weight: effWeight, lastWeight: lastWeight, targetReps: targetReps, plannedSets: plannedSets,
     doneCount: doneSets.length,
     allDone: plannedSets > 0 && doneSets.length >= plannedSets,
     repsMet: plannedSets > 0 && doneSets.length >= plannedSets &&
-      doneSets.slice(0, plannedSets).every((s) => (s.reps || 0) >= targetReps)
+      counted.every((s) => (s.reps || 0) >= targetReps)
   };
 }
 function entryCleared(entry) {
@@ -177,16 +188,34 @@ function entryCleared(entry) {
 function computeSuggestion(hist) {
   // hist: 同種目の過去記録を古い順に [{entry, variant, date}]
   if (!hist || !hist.length) return null;
+  // 直近の実施（短縮版含む）で最後に使った重量。本人がその場で変えた重さはここに出る
+  const lastAnySum = entrySummary(hist[hist.length - 1].entry);
   const fulls = hist.filter((h) => h.variant !== "short");
-  if (!fulls.length) return null;
+  if (!fulls.length) {
+    // フル版の実績が無くても、直近の実施重量があればそれを次回の開始重量にする
+    if (!lastAnySum.lastWeight || !lastAnySum.targetReps) return null;
+    return { kind: "changed", weight: lastAnySum.lastWeight, reps: lastAnySum.targetReps,
+      prevWeight: lastAnySum.lastWeight, prevReps: lastAnySum.targetReps,
+      doneCount: lastAnySum.doneCount, plannedSets: lastAnySum.plannedSets };
+  }
   const last = fulls[fulls.length - 1].entry;
   const sum = entrySummary(last);
   if (!sum.weight || !sum.targetReps) return null;
   const base = { weight: sum.weight, reps: sum.targetReps, prevWeight: sum.weight, prevReps: sum.targetReps, doneCount: sum.doneCount, plannedSets: sum.plannedSets };
+  // 直近の実施で本人が重量を変えていたら（フル判定の達成重量と違うなら）、変えた重量を次回に引き継ぐ
+  if (lastAnySum.lastWeight && lastAnySum.lastWeight !== sum.weight) {
+    return Object.assign({}, base, { kind: "changed", weight: lastAnySum.lastWeight });
+  }
   if (!sum.allDone) return Object.assign({}, base, { kind: "complete" });
   if (!sum.repsMet) return Object.assign({}, base, { kind: "reps" });
-  const prev = fulls.length >= 2 ? fulls[fulls.length - 2].entry : null;
-  if (prev && entryCleared(prev)) {
+  // 同じ重量での連続クリア回数を数える（重量が違うクリアは連続に数えない）
+  let streak = 0;
+  for (let i = fulls.length - 1; i >= 0; i--) {
+    const s = entrySummary(fulls[i].entry);
+    if (entryCleared(fulls[i].entry) && s.weight === sum.weight) streak++;
+    else break;
+  }
+  if (streak >= 2) {
     const next = Math.round((sum.weight + weightStep(sum.weight, last.name, last.note)) * 2) / 2;
     return Object.assign({}, base, { kind: "up", weight: next });
   }
@@ -215,12 +244,14 @@ async function suggestionsFor(type) {
   return out;
 }
 function suggestionShort(sug) {
+  if (sug.kind === "changed") return "前回変えた " + sug.weight + "kg で継続";
   if (sug.kind === "up") return sug.weight + "kg に増量（フル版2回連続クリア）";
   if (sug.kind === "streak") return "同じ " + sug.weight + "kg（フル版1回クリア。あと1回で増量）";
   if (sug.kind === "reps") return "同じ " + sug.weight + "kg で全セット " + sug.reps + "回（前回は回数未達あり）";
   return "同じ " + sug.weight + "kg × " + sug.reps + "回を完遂目標（前回 " + sug.doneCount + "/" + sug.plannedSets + " セット）";
 }
 function suggestionLine(sug) {
+  if (sug.kind === "changed") return "提案: 前回自分で変えた " + sug.weight + "kg を引き継ぎます";
   if (sug.kind === "up") return "提案: フル版で2回連続クリア → 今回は " + sug.weight + "kg に増量";
   if (sug.kind === "streak") return "提案: フル版で1回クリア → 今回も同じ " + sug.weight + "kg。もう1回クリアで増量";
   if (sug.kind === "reps") return "提案: 前回は回数が目標未達 → 今回は同じ " + sug.weight + "kg で全セット " + sug.reps + "回を目標";
@@ -666,13 +697,18 @@ async function init() {
     lastType = currentWorkout.type;
     await putSetting("lastType", lastType);
     if (saveAsTemplate) {
-      // 今回の実績（重量・回数・セット数）を次回のテンプレにする
-      templates[currentWorkout.type].exercises = currentWorkout.entries.map((e) => ({
-        name: e.name, note: e.note, kind: e.kind,
-        weight: e.sets[0] ? e.sets[0].weight : 0,
-        reps: e.sets[0] ? e.sets[0].reps : 0,
-        sets: e.sets.length
-      }));
+      // 今回の実績（重量・回数・セット数）を次回のテンプレにする。
+      // 重量・回数は「最後に完了したセット」の値を使う（途中で変えた重さが先頭セットに残って上書きされるのを防ぐ）
+      templates[currentWorkout.type].exercises = currentWorkout.entries.map((e) => {
+        const doneSets = e.sets.filter((s) => s.done);
+        const ref = doneSets.length ? doneSets[doneSets.length - 1] : (e.sets[0] || { weight: 0, reps: 0 });
+        return {
+          name: e.name, note: e.note, kind: e.kind,
+          weight: ref.weight || 0,
+          reps: ref.reps || 0,
+          sets: e.sets.length
+        };
+      });
       await putSetting("templates", templates);
     }
     currentWorkout = null;
